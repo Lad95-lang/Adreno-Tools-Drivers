@@ -4,20 +4,24 @@ Announce more Vulkan device extensions in Turnip (A6xx build).
 
 Run from the root of a Mesa checkout:   python3 fix_a619_extensions.py
 
-What it does (src/freedreno/vulkan/tu_device.cc, get_device_extensions()):
-  * every extension that Turnip ALREADY implements but gates on GPU-generation
-    flags (device->info->a7xx..., chip >= 7 ...) is switched to `true`;
-  * optional extras: A6XX_EXT_EXTRA=KHR_foo,EXT_bar adds `ext->KHR_foo = true;`
-    for names that are not in the table (build fails loudly if a name is invalid);
-  * ray tracing / mesh shader / device-generated-commands are never touched.
+Target file: src/freedreno/vulkan/tu_device.cc, get_device_extensions().
+
+Three independent steps:
+  1. A6XX_EXT_MODE=hw (default): every extension Turnip already implements but
+     gates on GPU-generation flags (device->info->a7xx..., chip >= 7) is
+     switched to `true`. Ray tracing / mesh shader / DGC are skipped here.
+  2. A6XX_EXT_PRESET=target170: force on every name listed in ext_target170.txt
+     (the list Winlator shows for the "All Features" driver). Ray tracing names
+     in that list ARE included on purpose.
+  3. A6XX_EXT_EXTRA=KHR_foo,EXT_bar: extra names (no VK_ prefix).
+
+Names that are unknown to this Mesa checkout (checked against
+src/vulkan/registry/vk.xml when present) are skipped with a note instead of
+breaking the build.
 
 Only the *announced extension list* changes. Feature bits stay as the hardware
 reports them, so games that really need a missing hardware feature can still
-fail or hang. The script writes ext_report.txt with everything it changed.
-
-Env:
-  A6XX_EXT_MODE  = hw (default) | off
-  A6XX_EXT_EXTRA = comma separated extension names without the VK_ prefix
+fail or hang. ext_report.txt lists everything that was changed.
 """
 import os
 import pathlib
@@ -25,7 +29,10 @@ import re
 import sys
 
 PATH = pathlib.Path("src/freedreno/vulkan/tu_device.cc")
+XML = pathlib.Path("src/vulkan/registry/vk.xml")
+HERE = pathlib.Path(__file__).resolve().parent
 MODE = os.environ.get("A6XX_EXT_MODE", "hw").strip().lower()
+PRESET = os.environ.get("A6XX_EXT_PRESET", "none").strip().lower()
 EXTRA = [x.strip() for x in os.environ.get("A6XX_EXT_EXTRA", "").split(",") if x.strip()]
 MARK = "/* A6XX_EXT_PATCH */"
 
@@ -66,8 +73,30 @@ def match_brace(text, open_idx):
     return -1
 
 
-if MODE == "off" and not EXTRA:
-    print("A6XX_EXT_MODE=off, nothing to do.")
+def load_preset():
+    if PRESET in ("", "none"):
+        return []
+    if PRESET != "target170":
+        die(f"unknown A6XX_EXT_PRESET '{PRESET}' (use none | target170)", 2)
+    f = HERE / "ext_target170.txt"
+    if not f.exists():
+        die(f"preset file {f} not found next to the script", 2)
+    out = []
+    for line in f.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            out.append(line.replace("VK_", "", 1) if line.startswith("VK_") else line)
+    return out
+
+
+if MODE not in ("hw", "off"):
+    die(f"unknown A6XX_EXT_MODE '{MODE}' (use hw | off)", 2)
+wanted = []
+for n in load_preset() + EXTRA:
+    if n not in wanted:
+        wanted.append(n)
+if MODE == "off" and not wanted:
+    print("Nothing to do (mode off, no preset, no extras).")
     sys.exit(0)
 if not PATH.exists():
     die(f"{PATH} not found (run from the Mesa root)")
@@ -93,12 +122,11 @@ if init_close < 0:
 stmt_end = text.find(";", init_close)
 if stmt_end < 0:
     die("could not find the end of the extension statement")
-
 region = text[init_open:init_close + 1]
 
 # --- walk the entries ---------------------------------------------------------
 entry_re = re.compile(r"\.([A-Z][A-Za-z0-9]*_[A-Za-z0-9_]+)\s*=\s*")
-edits, flipped, kept_hw, kept_other = [], [], [], []
+edits, flipped, kept_other, already_true = [], [], [], set()
 pos = 0
 while True:
     m = entry_re.search(region, pos)
@@ -121,48 +149,70 @@ while True:
     expr = region[start:i]
     pos = i
     clean = re.sub(r"/\*.*?\*/|//[^\n]*", "", expr, flags=re.S).strip()
-    if clean == "true" or clean == "":
+    if clean == "true":
+        already_true.add(name)
         continue
-    if name == "table" or clean.startswith("{"):
+    if clean == "" or name == "table" or clean.startswith("{"):
+        continue
+    if MODE != "hw":
         continue
     if name in NEVER:
         kept_other.append((name, clean))
         continue
-    if PLATFORM_RE.search(clean) or not HW_RE.search(clean):
+    if PLATFORM_RE.search(clean) or not HW_RE.search(clean) or "#" in expr:
         kept_other.append((name, clean))
         continue
-    if "#" in expr:      # preprocessor inside the expression: do not touch
-        kept_other.append((name, clean))
-        continue
-    if MODE == "hw":
-        edits.append((init_open + start, init_open + i, name, clean))
-        flipped.append((name, clean))
-    else:
-        kept_hw.append((name, clean))
+    edits.append((init_open + start, init_open + i, name, clean))
+    flipped.append((name, clean))
 
-# apply edits from the end so offsets stay valid
+flipped_names = {n for n, _ in flipped}
+
+# --- validate the wanted names against vk.xml ---------------------------------
+known = None
+if XML.exists():
+    known = set(re.findall(r'<extension\b[^>]*\bname="VK_([A-Za-z0-9_]+)"', XML.read_text(errors="ignore")))
+added, unknown, skipped_on = [], [], []
+for n in wanted:
+    if not re.fullmatch(r"[A-Z][A-Za-z0-9]*_[A-Za-z0-9_]+", n):
+        unknown.append(n)
+    elif known is not None and n not in known:
+        unknown.append(n)
+    elif n in already_true or n in flipped_names:
+        skipped_on.append(n)
+    else:
+        added.append(n)
+
+# --- apply --------------------------------------------------------------------
 new = text
 for s, e, name, clean in sorted(edits, reverse=True):
     new = new[:s] + "true" + new[e:]
-
-# optional extras
-extra_lines = ""
-if EXTRA:
-    extra_lines = "\n   " + MARK + "\n" + "".join(f"   ext->{n} = true;\n" for n in EXTRA)
-else:
-    extra_lines = "\n   " + MARK + "\n"
 shift = sum(len("true") - (e - s) for s, e, _, _ in edits)
+block = "\n   " + MARK + "\n" + "".join(f"   ext->{n} = true;\n" for n in added)
 ins = stmt_end + 1 + shift
-new = new[:ins] + extra_lines + new[ins:]
-
+new = new[:ins] + block + new[ins:]
 PATH.write_text(new)
 
 with open("ext_report.txt", "w") as f:
-    f.write(f"mode={MODE} extra={EXTRA}\n\nFLIPPED to true ({len(flipped)}):\n")
+    f.write(f"mode={MODE} preset={PRESET} extra={EXTRA}\n")
+    f.write(f"validated against vk.xml: {'yes' if known is not None else 'NO (file not found)'}\n\n")
+    f.write(f"HW-gated entries flipped to true ({len(flipped)}):\n")
     for n, c in flipped:
         f.write(f"  {n}  (was: {' '.join(c.split())})\n")
-    f.write(f"\nKEPT (platform/RT/not hw-gated) ({len(kept_other)}):\n")
+    f.write(f"\nADDED by preset/extra ({len(added)}):\n")
+    for n in added:
+        f.write(f"  {n}\n")
+    f.write(f"\nALREADY on before patch ({len(skipped_on)}):\n")
+    for n in skipped_on:
+        f.write(f"  {n}\n")
+    f.write(f"\nSKIPPED, unknown to this Mesa ({len(unknown)}):\n")
+    for n in unknown:
+        f.write(f"  {n}\n")
+    f.write(f"\nKEPT as is (platform / RT / not hw-gated) ({len(kept_other)}):\n")
     for n, c in kept_other:
         f.write(f"  {n}  ({' '.join(c.split())[:80]})\n")
-print(f"Patched tu_device.cc: {len(flipped)} extension(s) forced on, {len(EXTRA)} extra added")
+
+total_on = len(already_true | flipped_names | set(added))
+print(f"Patched tu_device.cc: {len(flipped)} HW-gated flipped, {len(added)} added, "
+      f"{len(skipped_on)} already on, {len(unknown)} unknown/skipped")
+print(f"Extensions forced/known on in the table after patch: >= {total_on}")
 print("Report: ext_report.txt")
