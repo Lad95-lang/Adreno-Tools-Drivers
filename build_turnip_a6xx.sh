@@ -247,8 +247,8 @@ apply_a6xx_patches() {
     fi
 
     # Extension announcing patch (A6XX_EXT_MODE=hw|off, A6XX_EXT_EXTRA=NAME1,NAME2)
-    if [ -f "$REPO_ROOT/fix_a619_extensions.py" ] && [ "${A6XX_EXT_MODE:-hw}" != "off" ]; then
-        log "A6xx: applying fix_a619_extensions.py (mode: ${A6XX_EXT_MODE:-hw}, extra: ${A6XX_EXT_EXTRA:-none})"
+    if [ -f "$REPO_ROOT/fix_a619_extensions.py" ] && { [ "${A6XX_EXT_MODE:-hw}" != "off" ] || [ "${A6XX_EXT_PRESET:-none}" != "none" ] || [ -n "${A6XX_EXT_EXTRA:-}" ]; }; then
+        log "A6xx: applying fix_a619_extensions.py (mode: ${A6XX_EXT_MODE:-hw}, preset: ${A6XX_EXT_PRESET:-none}, extra: ${A6XX_EXT_EXTRA:-none})"
         python3 "$REPO_ROOT/fix_a619_extensions.py" \
             || die "fix_a619_extensions.py failed - see the diagnostics above"
         [ -f ext_report.txt ] && cp ext_report.txt "$WORKDIR/ext_report.txt" || true
@@ -256,6 +256,15 @@ apply_a6xx_patches() {
         log "A6xx: report saved to $WORKDIR/ext_report.txt"
     else
         log "A6xx: extension patch skipped"
+    fi
+
+    # EXPERIMENTAL feature bits (A6XX_FEATURES=int64atomics)
+    if [ -f "$REPO_ROOT/fix_a619_features.py" ] && [ "${A6XX_FEATURES:-none}" != "none" ]; then
+        log "A6xx: applying fix_a619_features.py (features: ${A6XX_FEATURES})"
+        python3 "$REPO_ROOT/fix_a619_features.py" \
+            || die "fix_a619_features.py failed - see the diagnostics above"
+        [ -f feature_report.txt ] && cp feature_report.txt "$WORKDIR/feature_report.txt" || true
+        git diff -- src/freedreno/vulkan/tu_device.cc > "$WORKDIR/tu_device_a6xx_full.diff" || true
     fi
 }
 
@@ -359,7 +368,7 @@ package_variant() {
     local pretty_name desc suffix
     case "$VARIANT" in
         a6xx)
-            pretty_name="Turnip A6xx ir3fix-${A6XX_SUBGROUP_MODE:-auto} ext-${A6XX_EXT_MODE:-hw}"
+            pretty_name="Turnip A6xx ir3fix-${A6XX_SUBGROUP_MODE:-auto} ext-${A6XX_EXT_MODE:-hw}+${A6XX_EXT_PRESET:-none} feat-${A6XX_FEATURES:-none}"
             desc="Local build: Mesa main, no reverts, D32S8 workaround kept, optional patches/a6xx"
             suffix="A6xx"
             ;;
