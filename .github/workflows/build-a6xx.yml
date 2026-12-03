@@ -16,9 +16,9 @@ on:
         required: false
         default: "target170"
       force_features:
-        description: "EXPERIMENTAL feature bits: int64atomics | none"
+        description: "EXPERIMENTAL feature bits, join with +: hw, int64atomics, rt, vrs (or none)"
         required: false
-        default: "int64atomics"
+        default: "hw+int64atomics+rt+vrs"
       ext_extra:
         description: "Extra extension names, comma separated, no VK_ prefix (optional)"
         required: false
@@ -67,4 +67,5 @@ jobs:
             turnip_workdir/*.diff
             turnip_workdir/ext_report.txt
             turnip_workdir/feature_report.txt
+            turnip_workdir/source_probe.txt
           if-no-files-found: error
