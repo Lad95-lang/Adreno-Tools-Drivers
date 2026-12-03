@@ -215,10 +215,30 @@ clean_a7xx_driver_names() {
     find src/freedreno/vulkan -type f -name "*.c*" -exec sed -i         's/"turnip Mesa driver"/"Turnip"/g' {} + || true
 }
 
+# Dump facts from the real Mesa sources so we can see what A6xx really supports.
+probe_sources() {
+    local out="$WORKDIR/source_probe.txt"
+    {
+        echo "### Mesa $(git rev-parse HEAD)"
+        echo; echo "### Int64 / atomic lines in tu_device.cc (before our patches)"
+        grep -n -E "Int64Atomics|atomic_int64|shaderInt64|KHR_shader_atomic|image_atomic" src/freedreno/vulkan/tu_device.cc || true
+        echo; echo "### 64-bit atomics in ir3 / device tables"
+        grep -rn -i -E "atomic.*(64|b64)|(64|b64).*atomic|has_64b|64b_atomic" src/freedreno/ir3 src/freedreno/common 2>/dev/null | head -150 || true
+        echo; echo "### A619 / a6xx_gen1_low / getfiberid in device tables"
+        grep -n -E "a6xx_gen1_low|0x06010900|619|has_getfiberid|getfiberid" src/freedreno/common/freedreno_devices.py | head -60 || true
+        echo; echo "### getfiberid in ir3"
+        grep -rn -i "getfiberid" src/freedreno/ir3 2>/dev/null | head -60 || true
+        echo; echo "### subgroup lines in ir3_nir.c"
+        grep -n "subgroup" src/freedreno/ir3/ir3_nir.c | head -60 || true
+    } > "$out" 2>&1 || true
+    log "A6xx: source probe saved to $out"
+}
+
 # A6xx: vanilla Mesa. The D32S8 EARLY_Z_LATE_Z hang workaround is KEPT
 # (it is only reverted for the a7xx / a8xx variants above).
 # Optional local patches: put *.patch files in patches/a6xx/ next to this script.
 apply_a6xx_patches() {
+    probe_sources
     local dir="$REPO_ROOT/patches/a6xx"
     local count=0 patch_file
     if [ -d "$dir" ]; then
@@ -248,7 +268,7 @@ apply_a6xx_patches() {
 
     # Extension announcing patch (A6XX_EXT_MODE=hw|off, A6XX_EXT_EXTRA=NAME1,NAME2)
     if [ -f "$REPO_ROOT/fix_a619_extensions.py" ] && { [ "${A6XX_EXT_MODE:-hw}" != "off" ] || [ "${A6XX_EXT_PRESET:-none}" != "none" ] || [ -n "${A6XX_EXT_EXTRA:-}" ]; }; then
-        log "A6xx: applying fix_a619_extensions.py (mode: ${A6XX_EXT_MODE:-hw}, preset: ${A6XX_EXT_PRESET:-none}, extra: ${A6XX_EXT_EXTRA:-none})"
+        log "A6xx: applying fix_a619_extensions.py (mode: ${A6XX_EXT_MODE:-hw}, preset: ${A6XX_EXT_PRESET:-none}, strict: ${A6XX_EXT_STRICT:-0}, extra: ${A6XX_EXT_EXTRA:-none})"
         python3 "$REPO_ROOT/fix_a619_extensions.py" \
             || die "fix_a619_extensions.py failed - see the diagnostics above"
         [ -f ext_report.txt ] && cp ext_report.txt "$WORKDIR/ext_report.txt" || true
@@ -368,7 +388,7 @@ package_variant() {
     local pretty_name desc suffix
     case "$VARIANT" in
         a6xx)
-            pretty_name="Turnip A6xx ir3fix-${A6XX_SUBGROUP_MODE:-auto} ext-${A6XX_EXT_MODE:-hw}+${A6XX_EXT_PRESET:-none} feat-${A6XX_FEATURES:-none}"
+            pretty_name="Turnip A6xx ir3fix-${A6XX_SUBGROUP_MODE:-auto} ext-${A6XX_EXT_MODE:-hw}+${A6XX_EXT_PRESET:-none}${A6XX_EXT_STRICT:+/strict${A6XX_EXT_STRICT}} feat-${A6XX_FEATURES:-none}"
             desc="Local build: Mesa main, no reverts, D32S8 workaround kept, optional patches/a6xx"
             suffix="A6xx"
             ;;

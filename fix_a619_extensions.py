@@ -14,6 +14,9 @@ Three independent steps:
      (the list Winlator shows for the "All Features" driver). Ray tracing names
      in that list ARE included on purpose.
   3. A6XX_EXT_EXTRA=KHR_foo,EXT_bar: extra names (no VK_ prefix).
+  4. A6XX_EXT_STRICT=1: make the table match the preset EXACTLY: every table
+     entry that is NOT in the preset/extra list is switched to `false`
+     (ANDROID_* entries are protected). Use together with A6XX_EXT_PRESET.
 
 Names that are unknown to this Mesa checkout (checked against
 src/vulkan/registry/vk.xml when present) are skipped with a note instead of
@@ -34,6 +37,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 MODE = os.environ.get("A6XX_EXT_MODE", "hw").strip().lower()
 PRESET = os.environ.get("A6XX_EXT_PRESET", "none").strip().lower()
 EXTRA = [x.strip() for x in os.environ.get("A6XX_EXT_EXTRA", "").split(",") if x.strip()]
+STRICT = os.environ.get("A6XX_EXT_STRICT", "0").strip().lower() in ("1", "true", "yes", "on")
 MARK = "/* A6XX_EXT_PATCH */"
 
 NEVER = {
@@ -127,6 +131,7 @@ region = text[init_open:init_close + 1]
 # --- walk the entries ---------------------------------------------------------
 entry_re = re.compile(r"\.([A-Z][A-Za-z0-9]*_[A-Za-z0-9_]+)\s*=\s*")
 edits, flipped, kept_other, already_true = [], [], [], set()
+strict_off = []
 pos = 0
 while True:
     m = entry_re.search(region, pos)
@@ -149,6 +154,12 @@ while True:
     expr = region[start:i]
     pos = i
     clean = re.sub(r"/\*.*?\*/|//[^\n]*", "", expr, flags=re.S).strip()
+    if STRICT and wanted and name != "table" and not clean.startswith("{") and clean != "" \
+            and name not in wanted and not name.startswith("ANDROID_"):
+        if clean != "false" and "#" not in expr:
+            edits.append((init_open + start, init_open + i, name, clean, "false"))
+            strict_off.append((name, clean))
+        continue
     if clean == "true":
         already_true.add(name)
         continue
@@ -162,7 +173,7 @@ while True:
     if PLATFORM_RE.search(clean) or not HW_RE.search(clean) or "#" in expr:
         kept_other.append((name, clean))
         continue
-    edits.append((init_open + start, init_open + i, name, clean))
+    edits.append((init_open + start, init_open + i, name, clean, "true"))
     flipped.append((name, clean))
 
 flipped_names = {n for n, _ in flipped}
@@ -184,9 +195,9 @@ for n in wanted:
 
 # --- apply --------------------------------------------------------------------
 new = text
-for s, e, name, clean in sorted(edits, reverse=True):
-    new = new[:s] + "true" + new[e:]
-shift = sum(len("true") - (e - s) for s, e, _, _ in edits)
+for s, e, name, clean, repl in sorted(edits, reverse=True):
+    new = new[:s] + repl + new[e:]
+shift = sum(len(repl) - (e - s) for s, e, _, _, repl in edits)
 block = "\n   " + MARK + "\n" + "".join(f"   ext->{n} = true;\n" for n in added)
 ins = stmt_end + 1 + shift
 new = new[:ins] + block + new[ins:]
@@ -207,12 +218,15 @@ with open("ext_report.txt", "w") as f:
     f.write(f"\nSKIPPED, unknown to this Mesa ({len(unknown)}):\n")
     for n in unknown:
         f.write(f"  {n}\n")
+    f.write(f"\nSTRICT: switched OFF because not in the target list ({len(strict_off)}):\n")
+    for n, c in strict_off:
+        f.write(f"  {n}  (was: {' '.join(c.split())[:60]})\n")
     f.write(f"\nKEPT as is (platform / RT / not hw-gated) ({len(kept_other)}):\n")
     for n, c in kept_other:
         f.write(f"  {n}  ({' '.join(c.split())[:80]})\n")
 
 total_on = len(already_true | flipped_names | set(added))
 print(f"Patched tu_device.cc: {len(flipped)} HW-gated flipped, {len(added)} added, "
-      f"{len(skipped_on)} already on, {len(unknown)} unknown/skipped")
+      f"{len(skipped_on)} already on, {len(unknown)} unknown/skipped, {len(strict_off)} switched off (strict)")
 print(f"Extensions forced/known on in the table after patch: >= {total_on}")
 print("Report: ext_report.txt")
