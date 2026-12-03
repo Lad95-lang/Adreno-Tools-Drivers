@@ -19,6 +19,10 @@ on:
         description: "EXPERIMENTAL feature bits, join with +: hw, int64atomics, rt, vrs (or none)"
         required: false
         default: "hw+int64atomics+rt+vrs"
+      ext_strict:
+        description: "1 = make the extension list EXACTLY equal to the preset (switch everything else off), 0 = only add"
+        required: false
+        default: "1"
       ext_extra:
         description: "Extra extension names, comma separated, no VK_ prefix (optional)"
         required: false
@@ -48,10 +52,11 @@ jobs:
         env:
           VARIANT: a6xx
           MESA_COMMIT: ${{ inputs.mesa_commit }}
-          BUILD_VERSION: "1.0-${{ inputs.subgroup_mode }}-ext${{ inputs.ext_mode }}-${{ inputs.ext_preset }}-feat${{ inputs.force_features }}"
+          BUILD_VERSION: "1.0-${{ inputs.subgroup_mode }}-ext${{ inputs.ext_mode }}-${{ inputs.ext_preset }}-strict${{ inputs.ext_strict }}-feat${{ inputs.force_features }}"
           A6XX_SUBGROUP_MODE: ${{ inputs.subgroup_mode }}
           A6XX_EXT_MODE: ${{ inputs.ext_mode }}
           A6XX_EXT_PRESET: ${{ inputs.ext_preset }}
+          A6XX_EXT_STRICT: ${{ inputs.ext_strict }}
           A6XX_FEATURES: ${{ inputs.force_features }}
           A6XX_EXT_EXTRA: ${{ inputs.ext_extra }}
         run: |
